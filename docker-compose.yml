@@ -11,6 +11,11 @@ services:
       - pg_data:/var/lib/postgresql/data
     ports:
       - "${DB_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-db_agent}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     networks:
       - backend
 
@@ -26,23 +31,53 @@ services:
     networks:
       - backend
 
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"                # اگر native Ollama روی 11434 فعاله، از "11435:11434" استفاده کن
+    volumes:
+      - "./ollama_store:/root/.ollama"  # استور دائمی داخل پروژه
+      - "./model:/models"               # Modelfile + GGUF ها
+    environment:
+      OLLAMA_MODELS: /root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks:
+      - backend
+
   app:
     image: python:3.12-slim
     container_name: db_agent_app
     depends_on:
-      - postgres
-      - qdrant
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      ollama:
+        condition: service_healthy
     working_dir: /app
     volumes:
       - ./:/app
     env_file:
       - .env
-    command: >
-      bash -lc "
-      curl -LsSf https://astral.sh/uv/install.sh | sh &&
-      /root/.local/bin/uv sync &&
-      /root/.local/bin/uv run python main.py
-      "
+    environment:
+      # اتصال به سرویس‌ها در شبکه Docker
+      DB_HOST: "postgres_db"
+      DB_PORT: "5432"
+      DB_USER: "postgres"
+      DB_PASSWORD: "postgres"
+      DB_NAME: "db_agent"
+      OLLAMA_BASE_URL: "http://ollama:11434"
+      OLLAMA_MODEL: "sqlcoder-local"
+      # اگر از uv استفاده می‌کنی، پایتون 3.12 سازگارتره
+      UV_PROJECT_ENVIRONMENT: ".venv"
+    # حالت dev: روشن بماند تا بتوانی دستور اجرا کنی
+    command: bash -lc "apt-get update && apt-get install -y curl && curl -LsSf https://astral.sh/uv/install.sh | sh && /root/.local/bin/uv sync && tail -f /dev/null"
     ports:
       - "${PORT:-8000}:8000"
     networks:
